@@ -1,0 +1,101 @@
+#!/bin/bash
+#####################################################################
+# Author    : Erik Dubois
+# Website   : https://kiroproject.be
+#####################################################################
+#
+#   DO NOT JUST RUN THIS. EXAMINE AND JUDGE. RUN AT YOUR OWN RISK.
+#
+# Purpose:
+#   Pacman PostTransaction hook script. After the ohmychadwm or
+#   kiro-chadwm package is upgraded, recompile the user's personalised
+#   chadwm from their home folder and reinstall it to /usr/local/bin,
+#   so a personalised build stays binary-compatible with the freshly
+#   upgraded libraries and toolchain.
+#
+# Why:
+#   chadwm is configured in C and compiled. A user who personalises it
+#   keeps their own build in ~/.config/<wm>/chadwm installed to
+#   /usr/local/bin (which shadows the package's stock /usr/bin binary on
+#   PATH). A package/toolchain upgrade can leave that personal binary
+#   stale; this rebuilds it automatically.
+#
+# Notes:
+#   - Runs as root, non-interactively, inside the pacman transaction.
+#     It must NEVER hang or abort that transaction, so it uses no
+#     sleep-on-error trap and always exits 0. (Template exception —
+#     see Kiro-HQ/TEMPLATE_EXCLUSIONS.md.)
+#   - It only rebuilds when a personal /usr/local/bin binary already
+#     exists — proof the user maintains their own build. Otherwise the
+#     stock package binary is left in charge.
+#   - It recompiles the user's existing source; it does NOT pull new
+#     upstream features (those ship to /etc/skel only).
+#####################################################################
+
+set -uo pipefail
+
+TAG="[kiro-ohmychadwm-hook]"
+
+# Primary desktop user (UID 1000) — field-anchored, not a loose grep.
+user="$(getent passwd 1000 | cut -d: -f1)"
+home="$(getent passwd 1000 | cut -d: -f6)"
+
+if [[ -z "${user}" || -z "${home}" || ! -d "${home}" ]]; then
+    echo "${TAG} No UID 1000 user found — nothing to rebuild."
+    exit 0
+fi
+
+# Each chadwm flavour we ship: personal source dir -> installed binary name.
+# The binary name is also the /usr/local/bin guard: we only rebuild a flavour
+# the user actually maintains a personal build of, so we never shadow a
+# freshly upgraded stock /usr/bin binary for an ordinary user.
+declare -A flavours=(
+    ["${home}/.config/ohmychadwm/chadwm"]="ohmychadwm"
+    ["${home}/.config/chadwm/chadwm"]="chadwm"
+)
+
+rebuild_one() {
+    local dir="$1" bin="$2"
+
+    if [[ ! -f "${dir}/Makefile" ]]; then
+        echo "${TAG} No Makefile in ${dir} — skipping."
+        return 0
+    fi
+
+    echo "${TAG} Rebuilding personalised ${bin} in ${dir}"
+
+    # Compile as the user (their files, their ownership); install as root.
+    if ! runuser -u "${user}" -- make -C "${dir}"; then
+        echo "${TAG} Build FAILED in ${dir}. Rebuild manually: cd ${dir} && make && sudo make install"
+        return 0
+    fi
+
+    if ! make -C "${dir}" install; then
+        echo "${TAG} Install FAILED for ${dir}. Run: sudo make -C ${dir} install"
+        return 0
+    fi
+
+    runuser -u "${user}" -- make -C "${dir}" clean >/dev/null 2>&1 || true
+    echo "${TAG} Done — personalised ${bin} rebuilt and installed to /usr/local/bin."
+}
+
+rebuilt=0
+for dir in "${!flavours[@]}"; do
+    bin="${flavours[$dir]}"
+
+    [[ -d "${dir}" ]] || continue
+
+    if [[ ! -x "/usr/local/bin/${bin}" ]]; then
+        echo "${TAG} ${dir} exists but no personal /usr/local/bin/${bin} — using the stock package binary, not rebuilding."
+        continue
+    fi
+
+    rebuild_one "${dir}" "${bin}"
+    rebuilt=1
+done
+
+if [[ "${rebuilt}" -eq 0 ]]; then
+    echo "${TAG} No personalised chadwm build to refresh — stock package binary is in charge."
+fi
+
+exit 0

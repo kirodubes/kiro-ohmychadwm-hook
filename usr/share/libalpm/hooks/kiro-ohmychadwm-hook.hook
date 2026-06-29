@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Upgrade
+Type = Package
+Target = ohmychadwm
+Target = ohmychadwm-git
+Target = kiro-chadwm
+
+[Action]
+Description = Recompiling your personalised chadwm from your home folder...
+When = PostTransaction
+Exec = /usr/share/libalpm/scripts/kiro-ohmychadwm-hook
